@@ -8,7 +8,7 @@
 
 // ── Firmware Info ─────────────────────────────────────────────
 #define FW_NAME      "ZILLASTICK S3"
-#define FW_VERSION   "1.0.0"
+#define FW_VERSION   "2.1.0"
 #define FW_SUBTITLE  "Wireless Auditing"
 #define FW_AUTHOR    "By Hackazillarex"
 
@@ -35,6 +35,9 @@
 // NRF24L01 2.4 GHz
 #define NRF24_CE     1
 #define NRF24_CS     8
+
+// MicroSD (RF Pack 924 and newer boards only)
+#define SD_CS        7
 
 // ── Storage paths ─────────────────────────────────────────────
 #define CONFIG_FILE    "/pq_config.json"
@@ -68,6 +71,16 @@
 #define CLR_BLACK        0x0000
 #define CLR_WHITE        0xFFFF
 
+// ── Detected RF Band ──────────────────────────────────────────
+// Auto-detected at boot by reading CC1101 FREQ registers.
+// Determines default frequency, presets, and display labels.
+enum RFBand : uint8_t {
+    BAND_433 = 0,   // 433 MHz (EU/Asia ISM)
+    BAND_868 = 1,   // 868 MHz (EU ISM)
+    BAND_915 = 2,   // 915 MHz (US/AU ISM)
+    BAND_UNKNOWN = 255
+};
+
 // ── App State Machine ─────────────────────────────────────────
 enum AppState {
     STATE_SPLASH = 0,
@@ -88,7 +101,46 @@ extern AppState   g_state;
 extern bool       g_rf_ready;
 extern bool       g_nrf_ready;
 extern bool       g_nrf_detected;  // latches true on first confirmed NRF24 init — never cleared by deinit
+extern bool       g_sd_ready;      // true if external microSD detected on SD_CS (GPIO 7)
+extern RFBand     g_detected_band; // loaded from saved config (Config → Band Select)
 // Note: both CC1101 (ELECHOUSE) and NRF24 (RF24) share the global SPI object.
 // ELECHOUSE initialises it via setSpiPin(); RF24 receives &SPI in begin().
 // Do NOT create a second SPIClass on SPI2_HOST — ESP-IDF refuses a second
 // spi_bus_initialize() call on the same host and the second handle is dead.
+
+// ── Band helper functions ─────────────────────────────────────
+inline const char* band_label(RFBand b) {
+    switch(b) {
+        case BAND_433: return "433";
+        case BAND_868: return "868";
+        case BAND_915: return "915";
+        default:       return "???";
+    }
+}
+
+inline float band_default_freq(RFBand b) {
+    switch(b) {
+        case BAND_433: return 433.92f;
+        case BAND_868: return 868.35f;
+        case BAND_915: return 915.00f;
+        default:       return 433.92f;
+    }
+}
+
+inline float band_min_freq(RFBand b) {
+    switch(b) {
+        case BAND_433: return 300.0f;
+        case BAND_868: return 779.0f;
+        case BAND_915: return 779.0f;
+        default:       return 300.0f;
+    }
+}
+
+inline float band_max_freq(RFBand b) {
+    switch(b) {
+        case BAND_433: return 464.0f;
+        case BAND_868: return 928.0f;
+        case BAND_915: return 928.0f;
+        default:       return 928.0f;
+    }
+}

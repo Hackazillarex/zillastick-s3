@@ -21,6 +21,9 @@
 #include "../../globals.h"
 #include <M5Unified.h>
 #include <LittleFS.h>
+#include <SD.h>
+#include <SPI.h>
+#include <ELECHOUSE_CC1101_SRC_DRV.h>
 #include <USB.h>
 #include <USBHIDKeyboard.h>
 
@@ -270,9 +273,13 @@ static void _exec_line(const char* line) {
 }
 
 // ─── Run script from /payloads/ file ─────────────────────────
+// Accepts optional filesystem pointer — defaults to LittleFS for backward compat.
+static fs::FS* s_script_fs = nullptr;
+
 void badusb_run_script(const char* path) {
-    if (!LittleFS.begin(false)) { show_error("SPIFFS error"); delay(2000); return; }
-    File f = LittleFS.open(path, "r");
+    fs::FS& fs = s_script_fs ? *s_script_fs : (fs::FS&)LittleFS;
+    if (!s_script_fs && !LittleFS.begin(false)) { show_error("SPIFFS error"); delay(2000); return; }
+    File f = fs.open(path, "r");
     if (!f) { show_error("Script not found"); delay(2000); return; }
 
     _usb_begin();
@@ -310,32 +317,76 @@ void badusb_run_script(const char* path) {
     delay(1500);
 }
 
+// ─── Payload file entry ──────────────────────────────────────
+struct PayloadEntry { char name[48]; char path[64]; };
+
+// ─── Scan a directory for payload files ──────────────────────
+static int _scan_payloads(fs::FS& fs, const char* dir_path,
+                          PayloadEntry* entries, int max_entries) {
+    int count = 0;
+    File dir = fs.open(dir_path);
+    if (!dir) return 0;
+
+    File f = dir.openNextFile();
+    while (f && count < max_entries) {
+        if (!f.isDirectory()) {
+            const char* fn = f.name();
+            const char* base = strrchr(fn, '/');
+            base = base ? base + 1 : fn;
+            int blen = strlen(base);
+            if ((blen > 4 && strcasecmp(base + blen - 4, ".txt") == 0) ||
+                (blen > 5 && strcasecmp(base + blen - 5, ".duck") == 0)) {
+                strncpy(entries[count].name, base, 47);
+                entries[count].name[47] = '\0';
+                if (fn[0] == '/') {
+                    strncpy(entries[count].path, fn, 63);
+                } else {
+                    snprintf(entries[count].path, 64, "%s/%s", dir_path, base);
+                }
+                entries[count].path[63] = '\0';
+                count++;
+            }
+        }
+        f = dir.openNextFile();
+    }
+    return count;
+}
+
 // ─── Entry point — lists all files in /payloads/ ─────────────
 void badusb_module_run() {
     if (!LittleFS.begin(false)) { show_error("SPIFFS error"); delay(2000); return; }
-
-    struct Entry { char name[48]; char path[64]; };
-    static Entry entries[MENU_MAX_ITEMS - 1];
+    static PayloadEntry entries[MENU_MAX_ITEMS - 1];
     int count = 0;
 
-    File dir = LittleFS.open(PAYLOAD_DIR);
-    if (dir) {
-        File f = dir.openNextFile();
-        while (f && count < (int)(sizeof(entries) / sizeof(entries[0]))) {
-            if (!f.isDirectory()) {
-                const char* fn = f.name();
-                const char* base = strrchr(fn, '/');
-                base = base ? base + 1 : fn;
-                if (strstr(base, ".txt") || strstr(base, ".duck")) {
-                    strncpy(entries[count].name, base, 47);
-                    entries[count].name[47] = '\0';
-                    snprintf(entries[count].path, 64, "%s/%s", PAYLOAD_DIR, base);
-                    count++;
-                }
+    fs::FS* target_fs = &LittleFS;
+    const char* scan_dir = PAYLOAD_DIR;
+
+    // If SD card available, let user pick source
+    if (g_sd_ready) {
+        Menu src("Load From", "A:scroll", "B:select");
+        src.add("SD Card",  "S");
+        src.add("Device",   "D");
+        src.add("< Back",   " ");
+        src.draw();
+
+        while (true) {
+            M5.update();
+            if (M5.BtnA.wasPressed()) src.scroll_down();
+            if (M5.BtnB.wasPressed()) {
+                int sel = src.selected();
+                if (sel == 0)      { ELECHOUSE_cc1101.SpiStrobe(0x36); delay(5); digitalWrite(CC1101_CS, HIGH); digitalWrite(NRF24_CS, HIGH); delay(10); SD.end(); SPI.end(); delay(10); SPI.begin(RF_SPI_SCK, RF_SPI_MISO, RF_SPI_MOSI); delay(10); if (!SD.begin(SD_CS, SPI)) { show_error("SD remount failed"); delay(2000); return; } delay(10); target_fs = &SD; scan_dir = "/payloads"; break; }
+                else if (sel == 1) { target_fs = &LittleFS; scan_dir = PAYLOAD_DIR; break; }
+                else return;
             }
-            f = dir.openNextFile();
+            if (M5.BtnB.pressedFor(LONG_PRESS_MS)) return;
+            delay(10);
         }
     }
+
+    // Set filesystem for script runner
+    s_script_fs = target_fs;
+
+    count = _scan_payloads(*target_fs, scan_dir, entries, (int)(sizeof(entries) / sizeof(entries[0])));
 
     Menu m("Bad USB");
     for (int i = 0; i < count; i++) m.add(entries[i].name, ">");
@@ -355,4 +406,7 @@ void badusb_module_run() {
         if (M5.BtnB.pressedFor(LONG_PRESS_MS)) return;
         delay(10);
     }
+
+    // Reset script filesystem pointer
+    s_script_fs = nullptr;
 }

@@ -2,7 +2,7 @@
 #include <Arduino.h>
 
 // ─────────────────────────────────────────────────────────────
-//  Sub-GHz RF Module — CC1101 via Pingequa RF Pack S3 v1
+//  Sub-GHz RF Module — CC1101 via Pingequa RF Pack (433/868/915)
 //  Scan · Capture · Replay · Frequency config
 // ─────────────────────────────────────────────────────────────
 
@@ -20,6 +20,7 @@ struct RFCapture {
 void rf_module_run();         // Entry point
 bool rf_init();               // Returns true if CC1101 found
 void rf_deinit();
+RFCapture& rf_get_capture();  // Access the shared capture buffer
 
 void rf_scan_run();           // Sweep & detect signals
 void rf_capture_run();        // Record raw signal
@@ -30,11 +31,9 @@ void rf_presets_run();        // Common frequency presets
 void rf_jam_detect_run();     // Sub-GHz jamming detection (315/433/868/915 MHz)
 int  rf_rssi();               // Current RSSI in dBm (calls rf_init if needed)
 
-// Preset frequencies
+// Preset frequencies (populated at runtime based on detected band)
 struct RFPreset {
     const char* name;
     float       freq;
     uint8_t     mod;      // 0=ASK/OOK
 };
-extern const RFPreset RF_PRESETS[];
-extern const int      RF_PRESET_COUNT;

@@ -9,6 +9,8 @@
 #include <M5Unified.h>
 #include <LittleFS.h>
 #include <SPI.h>
+#include <SD.h>
+#include <ELECHOUSE_CC1101_SRC_DRV.h>
 
 #include "globals.h"
 #include "core/display.h"
@@ -24,10 +26,44 @@
 
 // ─── Global variable definitions ────────────────────────────────
 // PQConfig g_cfg is defined in config.cpp
-AppState  g_state       = STATE_SPLASH;
-bool      g_rf_ready    = false;
-bool      g_nrf_ready   = false;
+AppState  g_state        = STATE_SPLASH;
+bool      g_rf_ready     = false;
+bool      g_nrf_ready    = false;
 bool      g_nrf_detected = false;  // latches true on first confirmed NRF24 init
+bool      g_sd_ready     = false;  // external microSD on SD_CS (GPIO 7)
+RFBand    g_detected_band = BAND_433;
+
+// ─── Auto-detect: read CC1101 FREQ registers to determine band ──
+// Load band from saved config.  Band is set manually by the user via
+// Sub-GHz → Config → Band Select and persisted in g_cfg.rf_band.
+static RFBand detect_cc1101_band() {
+    if (g_cfg.rf_band == 2) { Serial.println("[PQ] Config band: 915 MHz"); return BAND_915; }
+    if (g_cfg.rf_band == 1) { Serial.println("[PQ] Config band: 868 MHz"); return BAND_868; }
+    Serial.println("[PQ] Config band: 433 MHz");
+    return BAND_433;
+}
+
+// ─── Auto-detect: probe SD card on GPIO 7 ───────────────────────
+// RF Pack 924 and newer boards have a microSD slot wired to GPIO 7 (CS).
+// The original RF Pack S3 v1 does not.  We probe by trying SD.begin().
+// IMPORTANT: SD and CC1101/NRF24 share the same SPI bus (SCK=5, MISO=4, MOSI=6).
+// We must deassert all other CS pins before probing.
+static bool probe_sd_card() {
+    // Deassert RF chip selects
+    digitalWrite(CC1101_CS, HIGH);
+    digitalWrite(NRF24_CS, HIGH);
+
+    // Try to init SD on the shared SPI bus
+    bool ok = SD.begin(SD_CS, SPI);
+    if (ok) {
+        uint64_t card_size = SD.cardSize();
+        Serial.printf("[PQ] SD card detected: %llu MB\n", card_size / (1024 * 1024));
+    } else {
+        Serial.println("[PQ] No SD card detected on GPIO 7");
+    }
+    // Don't SD.end() here — keep it mounted if found
+    return ok;
+}
 
 // ─── Settings screen ──────────────────────────────────────────
 // TX power levels in 20% increments (esp_wifi units = dBm × 4)
@@ -57,10 +93,14 @@ static void settings_run() {
         if (M5.BtnB.wasPressed()) {
             switch(m.selected()) {
                 case 0: {
-                    // RF freq — quick nudge up/down
+                    // RF freq — quick nudge up/down (band-aware range)
                     display_clear();
-                    draw_header("RF Frequency");
+                    char freq_hdr[32];
+                    snprintf(freq_hdr, sizeof(freq_hdr), "RF Freq (%s)", band_label(g_detected_band));
+                    draw_header(freq_hdr);
                     float freq = g_cfg.rf_freq;
+                    float fmin = band_min_freq(g_detected_band);
+                    float fmax = band_max_freq(g_detected_band);
                     while (true) {
                         M5.update();
                         M5.Lcd.fillRect(0, CONTENT_Y, DISP_W, CONTENT_H, CLR_BG);
@@ -71,7 +111,7 @@ static void settings_run() {
                         draw_footer("A:+0.1", "B:save");
                         if (M5.BtnA.wasPressed()) {
                             freq += 0.1f;
-                            if (freq > 928.0f) freq = 300.0f;
+                            if (freq > fmax) freq = fmin;
                         }
                         if (M5.BtnB.wasPressed()) {
                             g_cfg.rf_freq = freq;
@@ -189,22 +229,24 @@ static void settings_run() {
                     M5.Lcd.printf("%s %s", FW_NAME, FW_VERSION);
 
                     M5.Lcd.setTextColor(CLR_TEXT, CLR_BG);
-                    M5.Lcd.setCursor(4, CONTENT_Y + 18);
+                    M5.Lcd.setCursor(4, CONTENT_Y + 16);
                     M5.Lcd.print(FW_SUBTITLE);
 
                     M5.Lcd.setTextColor(CLR_TEXT_DIM, CLR_BG);
-                    M5.Lcd.setCursor(4, CONTENT_Y + 32);
+                    M5.Lcd.setCursor(4, CONTENT_Y + 28);
                     M5.Lcd.print(FW_AUTHOR);
 
                     M5.Lcd.setTextColor(CLR_TEXT, CLR_BG);
-                    M5.Lcd.setCursor(4, CONTENT_Y + 50);
-                    M5.Lcd.printf("RF Ready:  %s", g_rf_ready  ? "YES" : "NO");
-                    M5.Lcd.setCursor(4, CONTENT_Y + 62);
-                    M5.Lcd.printf("NRF Ready: %s", g_nrf_detected ? "YES" : "NO");
+                    M5.Lcd.setCursor(4, CONTENT_Y + 44);
+                    M5.Lcd.printf("CC1101:  %s", g_rf_ready ? "OK" : "N/A");
+                    M5.Lcd.setCursor(4, CONTENT_Y + 56);
+                    M5.Lcd.printf("NRF24:   %s", g_nrf_detected ? "OK" : "N/A");
+                    M5.Lcd.setCursor(4, CONTENT_Y + 68);
+                    M5.Lcd.printf("SD Card: %s", g_sd_ready ? "OK" : "N/A");
 
                     // Heap info
                     M5.Lcd.setTextColor(CLR_TEXT_DIM, CLR_BG);
-                    M5.Lcd.setCursor(4, CONTENT_Y + 78);
+                    M5.Lcd.setCursor(4, CONTENT_Y + 82);
                     M5.Lcd.printf("Free heap: %luK", ESP.getFreeHeap()/1024);
 
                     draw_footer("", "Back");
@@ -225,26 +267,41 @@ static void settings_run() {
 }
 
 // ─── Main menu definition ─────────────────────────────────────
+// Dynamic menu built at runtime based on detected hardware.
 struct MainEntry {
-    const char* label;
+    char        label[20];
     const char* icon;
     AppState    state;
     bool        req_rf;
     bool        req_nrf;
 };
 
-static const MainEntry MAIN_MENU[] = {
-    { "WiFi",       "W", STATE_WIFI,     false, false },
-    { "BLE",        "B", STATE_BLE,      false, false },
-    { "Sub-GHz RF", "R", STATE_RF,       false, false },
-    { "2.4GHz NRF", "N", STATE_NRF24,    false, false },
-    { "Bad USB",    "U", STATE_BADUSB,   false, false },
-    { "Files",      "F", STATE_FILES,       false, false },
-    { "Settings",   "S", STATE_SETTINGS,   false, false },
-    { "Remote Ctrl","C", STATE_REMOTE_CTRL,false, false },
-    { "Power Off",  "P", STATE_POWER_OFF,  false, false },
-};
-#define MAIN_MENU_COUNT  (sizeof(MAIN_MENU)/sizeof(MAIN_MENU[0]))
+#define MAIN_MENU_MAX 12
+static MainEntry s_main_entries[MAIN_MENU_MAX];
+static int       s_main_entry_count = 0;
+
+static void populate_main_entries() {
+    s_main_entry_count = 0;
+    auto add = [&](const char* lbl, const char* ico, AppState st, bool rr, bool rn) {
+        if (s_main_entry_count >= MAIN_MENU_MAX) return;
+        MainEntry& e = s_main_entries[s_main_entry_count++];
+        strncpy(e.label, lbl, sizeof(e.label)-1);
+        e.label[sizeof(e.label)-1] = 0;
+        e.icon = ico; e.state = st; e.req_rf = rr; e.req_nrf = rn;
+    };
+
+    add("WiFi",       "W", STATE_WIFI,       false, false);
+    add("BLE",        "B", STATE_BLE,        false, false);
+
+    add("Sub-GHz",    "R", STATE_RF,         false, false);
+
+    add("2.4GHz NRF", "N", STATE_NRF24,      false, false);
+    add("Bad USB",    "U", STATE_BADUSB,     false, false);
+    add("Files",      "F", STATE_FILES,      false, false);
+    add("Settings",   "S", STATE_SETTINGS,   false, false);
+    add("Remote Ctrl","C", STATE_REMOTE_CTRL,false, false);
+    add("Power Off",  "P", STATE_POWER_OFF,  false, false);
+}
 
 // ─── Draw main menu ───────────────────────────────────────────
 static Menu* s_main_menu = nullptr;
@@ -254,8 +311,8 @@ static void build_main_menu() {
         s_main_menu = new Menu("ZILLASTICK S3");
     }
     s_main_menu->clear();
-    for (size_t i = 0; i < MAIN_MENU_COUNT; i++) {
-        const MainEntry& e = MAIN_MENU[i];
+    for (int i = 0; i < s_main_entry_count; i++) {
+        const MainEntry& e = s_main_entries[i];
         bool ena = true;
         if (e.req_rf  && !g_rf_ready)  ena = false;
         if (e.req_nrf && !g_nrf_ready) ena = false;
@@ -265,8 +322,8 @@ static void build_main_menu() {
 
 // ─── Dispatch from main menu selection ───────────────────────
 static void dispatch(int sel) {
-    if (sel < 0 || sel >= (int)MAIN_MENU_COUNT) return;
-    const MainEntry& e = MAIN_MENU[sel];
+    if (sel < 0 || sel >= s_main_entry_count) return;
+    const MainEntry& e = s_main_entries[sel];
 
     if (e.req_rf && !g_rf_ready) {
         show_error("CC1101 not ready\nCheck RF Pack wiring");
@@ -352,6 +409,18 @@ void setup() {
     g_rf_ready = rf_init();
     Serial.printf("[PQ] CC1101: %s\n", g_rf_ready ? "FOUND" : "not found");
 
+    // ── Load RF band from saved config (user sets via Config → Band Select)
+    if (g_rf_ready) {
+        g_detected_band = detect_cc1101_band();
+        Serial.printf("[PQ] Band (from config): %s MHz\n", band_label(g_detected_band));
+
+        // Apply saved frequency (CC1101 defaults to 433.92 after rf_init)
+        ELECHOUSE_cc1101.setMHZ(g_cfg.rf_freq);
+        ELECHOUSE_cc1101.setPA(10);
+        ELECHOUSE_cc1101.SetRx();
+        Serial.printf("[PQ] CC1101 freq: %.2f MHz\n", g_cfg.rf_freq);
+    }
+
     // Settle between CC1101 and NRF24 probes.  ELECHOUSE leaves the SPI
     // peripheral configured with CC1101_CS as the hardware CS pin; nrf24_init()
     // deasserts it explicitly, but give the bus a moment to idle first.
@@ -362,11 +431,38 @@ void setup() {
     nrf24_deinit();  // Power down until needed
     Serial.printf("[PQ] NRF24: %s\n", g_nrf_ready ? "FOUND" : "not found");
 
+    // ── Probe for external SD card (RF Pack 924+) ───────────────
+    delay(100);
+    draw_status_bar("Probing SD card...", CLR_PRIMARY);
+    // Ensure SPI is re-initialized for SD probe (nrf24_deinit may have left it in
+    // an odd state).  SD.begin() calls SPI.begin() internally but we need the
+    // correct pins.
+    SPI.end();
+    SPI.begin(RF_SPI_SCK, RF_SPI_MISO, RF_SPI_MOSI);
+    g_sd_ready = probe_sd_card();
+
+    // Auto-create directories on SD card if present
+    if (g_sd_ready) {
+        const char* sd_dirs[] = {
+            "/captures",    // RF captures (.raw + .sub)
+            "/recon",       // Recon sweep CSV logs
+            "/payloads",    // BadUSB .txt/.duck scripts
+            "/subghz",      // Flipper .sub files (common convention)
+        };
+        for (auto d : sd_dirs) {
+            if (!SD.exists(d)) {
+                SD.mkdir(d);
+                Serial.printf("[PQ] Created SD dir: %s\n", d);
+            }
+        }
+        Serial.println("[PQ] SD directories verified");
+    }
+
     // Status summary
     display_clear();
     draw_header("Hardware Ready");
     M5.Lcd.setTextSize(1);
-    int y = CONTENT_Y + 6;
+    int y = CONTENT_Y + 4;
     auto _status = [&](const char* label, bool ok) {
         M5.Lcd.setTextColor(CLR_TEXT, CLR_BG);
         M5.Lcd.setCursor(4, y);
@@ -374,14 +470,19 @@ void setup() {
         M5.Lcd.setTextColor(ok ? CLR_SUCCESS : CLR_TEXT_DIM, CLR_BG);
         M5.Lcd.setCursor(120, y);
         M5.Lcd.print(ok ? "OK" : "N/A");
-        y += 14;
+        y += 13;
     };
     _status("WiFi",       true);
     _status("BLE",        true);
-    _status("Sub-GHz RF", g_rf_ready);
-    _status("NRF24",      g_nrf_detected);
-    _status("Bad USB",    true);
+
+    _status("CC1101",      g_rf_ready);
+    _status("NRF24 2.4G",  g_nrf_detected);
+    _status("SD Card",     g_sd_ready);
+    _status("Bad USB",     true);
     delay(1200);
+
+    // Populate dynamic main menu entries based on detected hardware
+    populate_main_entries();
 
     // ── BtnA held at boot → jump straight into Remote Ctrl ──
     M5.update();

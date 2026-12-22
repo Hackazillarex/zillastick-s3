@@ -5,6 +5,7 @@
 #include "../../globals.h"
 #include <M5Unified.h>
 #include <LittleFS.h>
+#include <SD.h>
 #include <WiFi.h>
 #include <ESPAsyncWebServer.h>
 
@@ -188,6 +189,164 @@ static void _browse_dir(const char* dir, const char* title) {
                 if (sel == s_fcount) return;  // Back
                 _show_file_detail(s_files[sel]);
                 need_rescan = true;  // File may have been deleted
+            }
+            if (M5.BtnB.pressedFor(LONG_PRESS_MS)) return;
+            delay(10);
+        }
+    }
+}
+
+// ─── SD card directory scan ───────────────────────────────────
+static void _scan_sd_dir(const char* dir) {
+    s_fcount = 0;
+    strncpy(s_cur_dir, dir, sizeof(s_cur_dir)-1);
+
+    File d = SD.open(dir);
+    if (!d || !d.isDirectory()) return;
+
+    File f = d.openNextFile();
+    while (f && s_fcount < MAX_FILES) {
+        FileEntry& e = s_files[s_fcount];
+        const char* raw = f.name();
+        if (raw[0] == '/') {
+            strncpy(e.name, raw, sizeof(e.name) - 1);
+        } else {
+            snprintf(e.name, sizeof(e.name), "%s/%s", dir, raw);
+        }
+        e.name[sizeof(e.name) - 1] = 0;
+        e.size   = f.size();
+        e.is_dir = f.isDirectory();
+        s_fcount++;
+        f = d.openNextFile();
+    }
+}
+
+// ─── SD file detail view ─────────────────────────────────────
+static void _show_sd_file_detail(const FileEntry& fe) {
+    display_clear();
+    draw_header("SD File Info");
+
+    M5.Lcd.setTextSize(1);
+    M5.Lcd.setTextColor(CLR_PRIMARY, CLR_BG);
+    M5.Lcd.setCursor(4, CONTENT_Y + 2);
+    char display_name[32];
+    const char* short_name = strrchr(fe.name, '/');
+    if (short_name) short_name++; else short_name = fe.name;
+    strncpy(display_name, short_name, sizeof(display_name)-1);
+    M5.Lcd.print(display_name);
+
+    char szbuf[12];
+    _fmt_size(fe.size, szbuf, sizeof(szbuf));
+
+    M5.Lcd.setTextColor(CLR_TEXT, CLR_BG);
+    M5.Lcd.setCursor(4, CONTENT_Y + 18);
+    M5.Lcd.printf("Size: %s", szbuf);
+    M5.Lcd.setCursor(4, CONTENT_Y + 30);
+    M5.Lcd.printf("Path: %s", fe.name);
+
+    // Preview text files
+    if (strstr(fe.name, ".txt") || strstr(fe.name, ".duck") ||
+        strstr(fe.name, ".log") || strstr(fe.name, ".sub") ||
+        strstr(fe.name, ".raw")) {
+        M5.Lcd.setTextColor(CLR_TEXT_DIM, CLR_BG);
+        M5.Lcd.setCursor(4, CONTENT_Y + 46);
+        M5.Lcd.print("--- Preview ---");
+        M5.Lcd.setTextColor(CLR_TEXT, CLR_BG);
+
+        File fp = SD.open(fe.name, "r");
+        if (fp) {
+            int y = CONTENT_Y + 58;
+            int lines = 0;
+            char linebuf[40];
+            while (fp.available() && lines < 3 && y < DISP_H - FOOTER_H - 2) {
+                int n = fp.readBytesUntil('\n', linebuf, sizeof(linebuf)-1);
+                linebuf[n] = 0;
+                if (n > 0 && linebuf[n-1] == '\r') linebuf[--n] = 0;
+                M5.Lcd.setCursor(4, y);
+                M5.Lcd.print(linebuf);
+                y += 11;
+                lines++;
+            }
+            fp.close();
+        }
+    }
+
+    draw_footer("DEL", "Back");
+
+    while (true) {
+        M5.update();
+        if (M5.BtnA.wasPressed()) {
+            display_clear();
+            draw_header("Delete SD File?");
+            M5.Lcd.setTextSize(1);
+            M5.Lcd.setTextColor(CLR_ERR, CLR_BG);
+            M5.Lcd.setCursor(4, CONTENT_Y + 10);
+            M5.Lcd.print(display_name);
+            M5.Lcd.setTextColor(CLR_TEXT, CLR_BG);
+            M5.Lcd.setCursor(4, CONTENT_Y + 26);
+            M5.Lcd.print("This cannot be undone.");
+            draw_footer("YES/Del", "No/Back");
+
+            while (true) {
+                M5.update();
+                if (M5.BtnA.wasPressed()) {
+                    if (SD.remove(fe.name)) show_success("Deleted!");
+                    else show_error("Delete failed");
+                    delay(1200);
+                    return;
+                }
+                if (M5.BtnB.wasPressed() || M5.BtnB.pressedFor(LONG_PRESS_MS)) return;
+                delay(10);
+            }
+        }
+        if (M5.BtnB.wasPressed() || M5.BtnB.pressedFor(LONG_PRESS_MS)) return;
+        delay(10);
+    }
+}
+
+// ─── Browse SD card directory ────────────────────────────────
+static void _browse_sd_dir(const char* dir, const char* title) {
+    while (true) {
+        _scan_sd_dir(dir);
+
+        if (s_fcount == 0) {
+            display_clear();
+            draw_header(title);
+            M5.Lcd.setTextSize(1);
+            M5.Lcd.setTextColor(CLR_TEXT_DIM, CLR_BG);
+            M5.Lcd.setCursor(4, CONTENT_Y + 20);
+            M5.Lcd.print("No files found.");
+            draw_footer("", "Back");
+            while (true) {
+                M5.update();
+                if (M5.BtnB.wasPressed() || M5.BtnB.pressedFor(LONG_PRESS_MS)) return;
+                delay(10);
+            }
+        }
+
+        Menu m(title);
+        for (int i = 0; i < s_fcount; i++) {
+            const char* short_n = strrchr(s_files[i].name, '/');
+            if (short_n) short_n++; else short_n = s_files[i].name;
+            m.add(short_n, s_files[i].is_dir ? "D" : "F");
+        }
+        m.add("< Back", " ");
+        m.draw();
+
+        bool need_rescan = false;
+        while (!need_rescan) {
+            M5.update();
+            if (M5.BtnA.wasPressed()) m.scroll_down();
+            if (M5.BtnB.wasPressed()) {
+                int sel = m.selected();
+                if (sel == s_fcount) return;
+                if (s_files[sel].is_dir) {
+                    _browse_sd_dir(s_files[sel].name, s_files[sel].name);
+                    need_rescan = true;
+                } else {
+                    _show_sd_file_detail(s_files[sel]);
+                    need_rescan = true;
+                }
             }
             if (M5.BtnB.pressedFor(LONG_PRESS_MS)) return;
             delay(10);
@@ -566,10 +725,17 @@ void file_manager_run() {
         _draw_storage_bar();
         draw_divider(CONTENT_Y + 22);
 
+        // Build menu entries dynamically — SD Card option only appears
+        // when an SD card was detected at boot (RF Pack 924+)
         Menu m("Files");
-        m.add("Captures",    "C");
-        m.add("Payloads",    "P");
-        m.add("WiFi Server", "W");
+        m.add("Captures",    "C");   // 0
+        m.add("Payloads",    "P");   // 1
+        m.add("WiFi Server", "W");   // 2
+        int sd_idx = -1;
+        if (g_sd_ready) {
+            sd_idx = 3;
+            m.add("SD Card",  "S");  // 3
+        }
         m.add("< Back",      " ");
         m.draw();
 
@@ -578,12 +744,15 @@ void file_manager_run() {
             M5.update();
             if (M5.BtnA.wasPressed()) { m.scroll_down(); }
             if (M5.BtnB.wasPressed()) {
-                switch(m.selected()) {
-                    case 0: _browse_dir(CAPTURES_DIR, "Captures");  handled = true; break;
-                    case 1: _browse_dir(PAYLOAD_DIR,  "Payloads");  handled = true; break;
-                    case 2: file_wifi_server_run();                  handled = true; break;
-                    case 3: return;
+                int sel = m.selected();
+                if (sel == 0)      { _browse_dir(CAPTURES_DIR, "Captures"); handled = true; }
+                else if (sel == 1) { _browse_dir(PAYLOAD_DIR,  "Payloads"); handled = true; }
+                else if (sel == 2) { file_wifi_server_run();                handled = true; }
+                else if (sd_idx >= 0 && sel == sd_idx) {
+                    _browse_sd_dir("/", "SD Card");
+                    handled = true;
                 }
+                else { return; }  // Back
             }
             if (M5.BtnB.pressedFor(LONG_PRESS_MS)) return;
             delay(10);

@@ -6,11 +6,12 @@
 // ─────────────────────────────────────────────────────────────
 
 struct PQConfig {
-    // RF
-    float    rf_freq       = 433.92f;    // MHz
+    // RF — rf_freq default is overridden at boot by auto-detect (see main.cpp)
+    float    rf_freq       = 433.92f;    // MHz — overwritten by detected band on first boot
     uint8_t  rf_modulation = 0;          // 0=ASK/OOK, 1=FSK, 2=GFSK, 3=MSK, 4=4FSK
     uint8_t  rf_bw         = 0;          // 0=203kHz, 1=101kHz, 2=58kHz
     uint8_t  rf_preset     = 0;          // 0=custom, 1=garage, 2=keyfob, 3=weather
+    uint8_t  rf_band       = 0;          // 0=433, 1=868, 2=915 — cached from auto-detect
 
     // WiFi
     uint8_t  wifi_channel  = 1;

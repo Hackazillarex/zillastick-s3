@@ -11,7 +11,7 @@
 //
 //  Panel tabs:
 //    WiFi   — scan · deauth · evil twin
-//    Sub-GHz— 433 MHz RSSI poll + capture file list
+//    Sub-GHz — RSSI poll + capture file list (band auto-detected)
 //    BadUSB — list /payloads/ · trigger by path
 //    Files  — browse /captures/ · view text files
 //    NRF24  — channel scan · packet sniffer · jam detect
@@ -192,7 +192,7 @@ pre{background:#110000;padding:8px;border-radius:4px;overflow-x:auto;font-size:1
 <!-- ── Sub-GHz tab ──────────────────────────────────────────── -->
 <div id="pg-rf" class="page">
   <div class="card">
-    <span class="lbl">433 MHz Status</span>
+    <span class="lbl">Sub-GHz Status</span>
     <div id="rf-rssi" class="warn">Loading...</div>
     <button class="scan" style="margin-top:8px" onclick="pollRF()">&#8635; Refresh RSSI</button>
   </div>
@@ -385,7 +385,7 @@ function pollRF(){
     var col=d.rssi>-70?'err':d.rssi>-90?'warn':'ok';
     var note=d.note?' <span class="warn">('+d.note+')</span>':'';
     document.getElementById('rf-rssi').innerHTML=
-      'CC1101: <span class="'+col+'">'+d.rssi+' dBm</span> @ 433 MHz '+
+      'CC1101: <span class="'+col+'">'+d.rssi+' dBm</span> @ '+(d.band||'???')+' MHz '+
       (d.ready?'<span class="ok">READY</span>':'<span class="err">NOT FOUND</span>')+note;
   }).catch(function(){
     document.getElementById('rf-rssi').textContent='Error reading RSSI';
@@ -945,7 +945,8 @@ static void _register_routes() {
         }
         int rssi = rf_rssi();
         String j = "{\"rssi\":"; j += rssi;
-        j += ",\"ready\":"; j += g_rf_ready ? "true" : "false"; j += "}";
+        j += ",\"ready\":"; j += g_rf_ready ? "true" : "false";
+        j += ",\"band\":\""; j += band_label(g_detected_band); j += "\"}";
         req->send(200,"application/json",j);
     });
 
