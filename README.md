@@ -1,9 +1,25 @@
 # ZILLASTICK S3 — Firmware Reference
 
-**Hardware:** M5Stack Stick S3 (ESP32-S3) + Pingequa RF Pack S3 v1  
+**Hardware:** M5Stack Stick S3 (ESP32-S3) + Pingequa RF Pack (S3 v1 or 924)  
 **Build system:** PlatformIO  
 **Serial port:** `/dev/ttyACM0` (Linux/Kali)  
-**By:** Hackazillarex
+**By:** Hackazillarex  
+**Version:** 2.1.0  
+**License:** GPL-3.0
+
+---
+
+## Supported Hardware
+
+A single firmware binary supports both Pingequa RF Pack boards:
+
+| Board | Sub-GHz Band | 2.4 GHz | SD Card | SPI Arbitration |
+|-------|-------------|---------|---------|-----------------|
+| **RF Pack S3 v1** | 433 MHz | nRF24L01+ | — | SN74 logic buffer |
+| **RF Pack 924** | 915 MHz | nRF24L01+ | microSD (GPIO 7) | Software shared SPI |
+
+Select your board's band via **Sub-GHz → Config → Band Select**. The
+setting persists across reboots.
 
 ---
 
@@ -70,9 +86,11 @@ python3 -m platformio device monitor
 
 ---
 
-## SPIFFS File Structure
+## File Storage
 
-All persistent data lives on the internal SPIFFS flash partition.
+### Internal Flash (LittleFS)
+
+All persistent data lives on the internal LittleFS flash partition.
 
 ```
 /
@@ -91,6 +109,24 @@ All persistent data lives on the internal SPIFFS flash partition.
 │   └── your_script.txt    ← add your own
 └── pq_config.json         ← Device config (auto-created on first run)
 ```
+
+### SD Card (RF Pack 924 only)
+
+The RF Pack 924 board has a microSD card slot. When an SD card is inserted,
+the firmware creates the following directories automatically on boot:
+
+```
+/subghz/                   ← Sub-GHz captures and Flipper .sub files
+/payloads/                 ← BadUSB payload scripts
+```
+
+Sub-GHz captures can be saved to either internal flash or SD card. The
+Replay File browser scans both storage locations:
+- **Device** — scans `/captures/` on internal LittleFS for `.raw` and `.sub` files
+- **SD Card** — scans `/subghz/` on SD card for `.raw` and `.sub` files
+
+> **Note:** The original RF Pack S3 v1 does not have an SD card slot.
+> SD card features are only available on the RF Pack 924.
 
 ### BadUSB payload files
 
@@ -157,7 +193,7 @@ control from any browser on the same network.
 > automatically and the web page will load immediately on reconnect.
 
 #### Sub-GHz Tab
-- Live CC1101 RSSI reading at 433 MHz
+- Live CC1101 RSSI reading at the configured frequency
 - Lists capture files from `/captures/`
 - Full replay/TX from headless coming in a future update
 
@@ -340,24 +376,71 @@ Randomizes payload bytes each iteration to appear as different devices.
 
 ## Sub-GHz RF Module (CC1101)
 
-**Frequency range:** 433 MHz (Pingequa RF Pack S3 v1 hardware limitation)  
+**Frequency range:** 433 / 868 / 915 MHz (selectable per hardware)  
 **TX power:** +10 dBm (CC1101 hardware maximum, set on every init)  
-**Default frequency:** 433.92 MHz
+**Default frequencies:** 433.92 MHz (RF Pack S3), 915.00 MHz (RF Pack 924)
+
+The firmware supports both Pingequa boards with a single binary. Set your
+band via **Config → Band Select** in the Sub-GHz menu — the selection
+persists across reboots and adjusts frequency presets automatically.
+
+| Board | Supported Bands | Default |
+|-------|----------------|---------|
+| RF Pack S3 v1 | 433 MHz | 433.92 MHz |
+| RF Pack 924 | 915 MHz (also 433/868) | 915.00 MHz |
 
 ### Scan
 Sweeps for signals at the configured frequency. Displays signal strength and
 raw sample data. Press A to capture.
 
-### Replay Last / Replay File
-Retransmits a previously captured signal. "Replay Last" uses the in-memory
-capture buffer. "Replay File" lets you pick a saved capture from SPIFFS.
+### Replay Last
+Retransmits the most recently captured signal from memory.
+
+### Replay File
+Browse and replay saved captures from internal flash or SD card. Supports
+both `.raw` (native) and `.sub` (Flipper Zero) file formats.
+
+- **Device** — scans `/captures/` on LittleFS
+- **SD Card** — scans `/subghz/` on SD card (RF Pack 924 only)
+
+The file browser is paginated (14 files per page) with **Next >** / **< Prev**
+navigation — no limit on the number of files.
+
+#### Flipper .sub File Support
+Flipper Zero `.sub` files using `RAW_Data` format are fully supported. Place
+`.sub` files in `/captures/` (internal) or `/subghz/` (SD card) and they
+appear alongside native `.raw` captures in the Replay File browser. The
+firmware reads frequency and raw data directly from the `.sub` file format.
+
+### Export .sub
+Export the last captured signal as a Flipper Zero compatible `.sub` file.
+Saves to `/captures/` on internal flash.
+
+### Recon Sweep
+Automated frequency sweep across the current band's range. Steps through
+frequencies in configurable increments, pausing to listen for signals at
+each step. Useful for finding active frequencies in an unknown environment.
 
 ### Presets
-Quick-select common frequencies: Garage 433, Car Keyfob 433,
-Weather Sensor 433, Gate 433, Custom.
+Quick-select common frequencies. Presets update automatically based on the
+selected band:
+
+| 433 MHz Band | 868 MHz Band | 915 MHz Band |
+|-------------|-------------|-------------|
+| Garage 433.92 | EU General 868.00 | US General 915.00 |
+| Car Keyfob 433.92 | EU Alarm 868.35 | LoRa US 915.00 |
+| Weather 433.92 | SRD 869.50 | ISM 902.00 |
+| Gate 433.42 | LoRa EU 868.10 | Garage 915.00 |
+| Custom | Custom | Custom |
 
 ### Config
-Set frequency (MHz) and modulation. Changes persist to `pq_config.json`.
+Sub-menu with:
+- **Band Select** — cycle through 433 / 868 / 915 MHz. Saves to config,
+  re-initializes the CC1101, and refreshes frequency presets.
+- **Frequency** — fine-tune frequency in ±0.01 MHz steps within the
+  selected band's range.
+
+Changes persist to `pq_config.json`.
 
 ### Jam Detect
 Passive detection of Sub-GHz jamming activity on 315/433/868/915 MHz.
@@ -395,8 +478,9 @@ Samples every channel × 2 with 150 µs dwell per poll. Reports channels
 with elevated power and triggers a visual alarm at configurable thresholds.
 Available headless from the Remote Ctrl NRF24 → Jam Detect tab.
 
-> **SPI note:** nRF24 and CC1101 share the SPI bus. Only one can be active
-> at a time. The firmware de-inits whichever module is idle before switching.
+> **SPI note:** nRF24, CC1101, and SD card share the SPI bus. Only one can
+> be active at a time. The firmware de-inits whichever module is idle before
+> switching and performs a full SPI bus reset when transitioning to SD card.
 
 ---
 
@@ -441,18 +525,26 @@ ENTER
 
 ---
 
-## Pin Mapping (Pingequa RF Pack S3 v1)
+## Pin Mapping
 
-| Signal | Pin |
-|--------|-----|
-| SPI SCK | 5 |
-| SPI MISO | 4 |
-| SPI MOSI | 6 |
-| CC1101 CS | 2 |
-| CC1101 GDO0 | 3 |
-| CC1101 GDO2 | not connected |
-| nRF24 CE | 1 |
-| nRF24 CS | 8 |
+Both boards share the same SPI bus and RF module pins. The RF Pack 924 adds
+a microSD card slot on GPIO 7.
+
+| Signal | Pin | RF Pack S3 v1 | RF Pack 924 |
+|--------|-----|:---:|:---:|
+| SPI SCK | 5 | ✓ | ✓ |
+| SPI MISO | 4 | ✓ | ✓ |
+| SPI MOSI | 6 | ✓ | ✓ |
+| CC1101 CS | 2 | ✓ | ✓ |
+| CC1101 GDO0 | 3 | ✓ | ✓ |
+| nRF24 CE | 1 | ✓ | ✓ |
+| nRF24 CS | 8 | ✓ | ✓ |
+| SD Card CS | 7 | — | ✓ |
+
+> **SPI arbitration:** The RF Pack S3 v1 uses an SN74 logic buffer for SPI
+> arbitration between the CC1101 and nRF24. The RF Pack 924 uses software-based
+> shared SPI with no hardware buffer — all three devices (CC1101, nRF24, SD card)
+> share the bus and are managed by chip-select toggling in firmware.
 
 ---
 
@@ -462,7 +554,7 @@ Accessible from the main menu → **Settings**.
 
 | Setting | A button | Description |
 |---------|----------|-------------|
-| **RF Frequency** | +0.1 MHz (wraps 300→928) | Carrier frequency for CC1101 Sub-GHz module |
+| **RF Frequency** | +0.1 MHz (within band range) | Carrier frequency for CC1101 Sub-GHz module |
 | **BadUSB Delay** | +10 ms (10–500 ms) | Delay between keystrokes for BadUSB payloads |
 | **Display Bright** | +10% (wraps low→high) | LCD backlight brightness |
 | **WiFi TX Power** | Cycle through 5 levels | ESP32-S3 WiFi transmit power (see table below) |
@@ -525,11 +617,11 @@ SRES strobe, which wipes the PATABLE back to chip default (~0 dBm).
 The firmware calls `setPA(10)` after every `setMHZ()` to restore +10 dBm.
 If you ever call `ELECHOUSE_cc1101.Init()` manually, add `setPA(10)` after.
 
-**SPI bus sharing:** CC1101 and nRF24 share the same SPI bus. Only one can
-be active at a time. The firmware de-inits whichever module is active before
-switching. Do not call both `rf_init()` and nRF24 init without a deinit in
-between. While a NRF24 task is running, the Sub-GHz RSSI endpoint returns
-`not ready`.
+**SPI bus sharing:** CC1101, nRF24, and SD card (RF Pack 924) share the same
+SPI bus. Only one can be active at a time. The firmware de-inits whichever
+module is active before switching and performs a full SPI bus reset when
+transitioning between RF modules and SD card access. While a NRF24 task is
+running, the Sub-GHz RSSI endpoint returns `not ready`.
 
 **BadUSB payload seeding:** Default payload files are written to `/payloads/`
 on the first boot after flashing. The firmware never overwrites existing
@@ -541,6 +633,8 @@ before Net Scanner can connect to secured networks.
 
 ## Capture File Locations
 
+### Internal Flash (LittleFS)
+
 | Module | File | Format |
 |--------|------|--------|
 | Evil Portal | `/captures/portal.txt` | One password per line |
@@ -549,6 +643,16 @@ before Net Scanner can connect to secured networks.
 | HS Passive | `/captures/hs_<ssid8>_p.22000` | hc22000 — `hashcat -m 22000` |
 | HS Active  | `/captures/hs_<ssid8>_a.22000` | hc22000 — `hashcat -m 22000` |
 | Net Scanner | `/captures/ns_<millis>.txt` | Plain text — hosts + open ports |
+| Sub-GHz Capture | `/captures/<freq>_<millis>.raw` | Native raw capture |
+| Sub-GHz Export | `/captures/<freq>_<millis>.sub` | Flipper Zero compatible |
+
+### SD Card (RF Pack 924 only)
+
+| Module | File | Format |
+|--------|------|--------|
+| Sub-GHz Capture | `/subghz/<freq>_<millis>.raw` | Native raw capture |
+| Sub-GHz / Flipper | `/subghz/*.sub` | Flipper Zero `.sub` (RAW_Data) |
+| BadUSB Payloads | `/payloads/*.txt` | DuckyScript-compatible |
 
 Read captures via the File Manager module, the Remote Ctrl Files tab,
 or by connecting to serial and using the file browser.
